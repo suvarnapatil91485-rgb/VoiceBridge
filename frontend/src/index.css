@@ -1,0 +1,55 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 transition-colors duration-200;
+  }
+
+  .dark body {
+    @apply bg-slate-950 text-slate-100;
+  }
+
+  *:focus-visible {
+    @apply outline-none ring-2 ring-brand-500 ring-offset-2 ring-offset-white;
+  }
+
+  .dark *:focus-visible {
+    @apply ring-brand-400 ring-offset-slate-950;
+  }
+}
+
+/* High Contrast Mode Overrides */
+.high-contrast body {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+
+.dark.high-contrast body {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}
+
+.high-contrast .hc-surface {
+  border-width: 2px !important;
+  border-color: #0f172a !important;
+}
+
+.dark.high-contrast .hc-surface {
+  border-width: 2px !important;
+  border-color: #f8fafc !important;
+  background-color: #090d16 !important;
+}
+
+.high-contrast .hc-muted {
+  color: #1e293b !important;
+}
+
+.dark.high-contrast .hc-muted {
+  color: #e2e8f0 !important;
+}
