@@ -54,7 +54,7 @@ export function Sidebar({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
           <Database className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-          Backend & MongoDB
+          Backend & Supabase
         </span>
         <span
           className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -73,8 +73,8 @@ export function Sidebar({
       </div>
       <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 hc-muted">
         {dbConnected
-          ? 'Speech runs locally in your browser. Transcripts sync to MongoDB.'
-          : healthError || 'Speech tools work offline in-browser. Start backend + MongoDB to sync history.'}
+          ? 'Speech runs locally in your browser. Transcripts sync to Supabase PostgreSQL.'
+          : healthError || 'Speech tools work offline in-browser. Start backend + Supabase to sync history.'}
       </p>
     </div>
   );

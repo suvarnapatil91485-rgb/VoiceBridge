@@ -65,6 +65,9 @@ export function useSpeechRecognition({
   const onErrorToastRef = useRef(onErrorToast);
   onErrorToastRef.current = onErrorToast;
 
+  const languageRef = useRef(language);
+  languageRef.current = language;
+
   const stopAudioVisualizer = useCallback(() => {
     if (animFrameRef.current !== null) {
       cancelAnimationFrame(animFrameRef.current);
@@ -169,7 +172,7 @@ export function useSpeechRecognition({
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
-      recognition.lang = language;
+      recognition.lang = languageRef.current;
       recognitionRef.current = recognition;
 
       recognition.onstart = () => {
@@ -185,6 +188,9 @@ export function useSpeechRecognition({
 
       recognition.onresult = (event: SpeechRecognitionEvent) => {
         lastActivityRef.current = Date.now();
+        setErrorMessage((prev) =>
+          prev && prev.startsWith('No speech was detected') ? null : prev
+        );
         let finalText = '';
         let interimText = '';
 

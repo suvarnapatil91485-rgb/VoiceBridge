@@ -8,7 +8,6 @@ import { SpeechToTextView } from './components/SpeechToTextView';
 import { TextToSpeechView } from './components/TextToSpeechView';
 import { ToastContainer } from './components/ToastContainer';
 import {
-  getLanguageLabel,
   getTranslateCode,
   isSameBaseLanguage,
 } from './constants/languages';
@@ -181,6 +180,8 @@ export function App() {
           err instanceof ApiClientError
             ? err.message
             : 'Translation failed. Please verify the translation service.';
+        setTranslatedText('');
+        setTranslationProvider(null);
         setTranslationError(msg);
       } finally {
         if (reqId === translationReqIdRef.current) {
@@ -242,7 +243,8 @@ export function App() {
       setHealthError(
         status.database.isConnected
           ? null
-          : 'Backend reached, but MongoDB is disconnected. Check MONGODB_URI.'
+          : status.database.message ||
+              'Backend reached, but Supabase PostgreSQL is disconnected. Check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.'
       );
       return status;
     } catch (err) {
@@ -318,30 +320,25 @@ export function App() {
             !isSameBaseLanguage(language, bilingual.outputLanguage)
         );
         const created = await createTranscript({
-          text: text.trim(),
-          language,
-          languageLabel: getLanguageLabel(language),
+          original_text: text.trim(),
+          input_language: language,
           ...(hasTranslation && bilingual
             ? {
-                translatedText: bilingual.translatedText.trim(),
-                outputLanguage: bilingual.outputLanguage,
-                outputLanguageLabel: getLanguageLabel(bilingual.outputLanguage),
+                translated_text: bilingual.translatedText.trim(),
+                output_language: bilingual.outputLanguage,
               }
             : {}),
-          recordedAt: new Date().toISOString(),
-          session: {
-            sessionId,
-            sessionTitle,
-            source,
-            durationSeconds,
-            userAgent: navigator.userAgent,
-          },
+          session_id: sessionId,
+          session_title: sessionTitle,
+          source,
+          duration_seconds: durationSeconds,
+          user_agent: navigator.userAgent,
         });
         setHistoryRecords((prev) => [created, ...prev]);
         setHistoryTotal((prev) => (prev === null ? 1 : prev + 1));
         setHistoryError(null);
         await loadHealth();
-        notify('success', 'Saved to MongoDB History', `"${created.session.sessionTitle}" was saved.`);
+        notify('success', 'Saved to Supabase History', `"${created.session_title}" was saved.`);
         return true;
       } catch (err) {
         const msg =
@@ -361,7 +358,7 @@ export function App() {
     async (id: string, payload: UpdateTranscriptPayload): Promise<boolean> => {
       try {
         const updated = await updateTranscript(id, payload);
-        setHistoryRecords((prev) => prev.map((item) => (item._id === id ? updated : item)));
+        setHistoryRecords((prev) => prev.map((item) => (item.id === id ? updated : item)));
         notify('success', 'Transcript updated');
         return true;
       } catch (err) {
@@ -378,7 +375,7 @@ export function App() {
     async (id: string): Promise<boolean> => {
       try {
         await deleteTranscript(id);
-        setHistoryRecords((prev) => prev.filter((item) => item._id !== id));
+        setHistoryRecords((prev) => prev.filter((item) => item.id !== id));
         setHistoryTotal((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
         notify('info', 'Transcript deleted');
         return true;

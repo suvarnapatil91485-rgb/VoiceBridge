@@ -4,7 +4,8 @@ let cachedClient = null;
 let cachedKey = '';
 
 function readSupabaseEnv() {
-  const url = (process.env.SUPABASE_URL || '').trim();
+  const rawUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const url = rawUrl.replace(/\/rest\/v1$/i, '');
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   return { url, serviceRoleKey };
 }

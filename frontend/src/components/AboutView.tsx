@@ -109,8 +109,9 @@ export function AboutView({ fontSizeClass }: AboutViewProps) {
               error handling.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-white">Database:</strong> MongoDB via
-              Mongoose storing transcript text, language, timestamps, and session metadata.
+              <strong className="text-slate-900 dark:text-white">Database:</strong> Supabase
+              PostgreSQL storing original and translated transcript text, languages, timestamps, and
+              session metadata.
             </li>
           </ul>
           <div className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-accent-50 px-3 py-1.5 text-xs font-semibold text-accent-700 dark:bg-accent-950/70 dark:text-accent-300">

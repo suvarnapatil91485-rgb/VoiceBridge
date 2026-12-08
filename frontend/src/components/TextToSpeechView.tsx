@@ -112,9 +112,11 @@ export function TextToSpeechView({
       onNotify('warning', 'Message is empty', 'Enter text before saving to history.');
       return;
     }
+    const rawLang = (selectedVoice?.lang || 'en-US').trim().replace(/_/g, '-');
+    const safeLang = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test(rawLang) ? rawLang : 'en-US';
     await onSaveToBackend(
       text,
-      selectedVoice?.lang || 'en-US',
+      safeLang,
       sessionTitle.trim() || 'Spoken Message'
     );
   };
@@ -258,6 +260,11 @@ export function TextToSpeechView({
                 ))
               )}
             </select>
+            {isSupported && voices.length === 0 && (
+              <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                No system voices listed yet; playback will fall back to your browser default voice.
+              </p>
+            )}
           </div>
 
           <div>

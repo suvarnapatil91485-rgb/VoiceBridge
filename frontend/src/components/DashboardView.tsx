@@ -135,7 +135,7 @@ export function DashboardView({
                   : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
               }`}
             >
-              {dbConnected ? 'MongoDB Synced' : 'Offline Mode'}
+              {dbConnected ? 'Supabase Synced' : 'Offline Mode'}
             </span>
           </div>
           <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
@@ -206,8 +206,8 @@ export function DashboardView({
               Transcript History
             </h2>
             <p className={`mt-2 text-slate-600 dark:text-slate-300 hc-muted ${fontSizeClass}`}>
-              Browse, search, edit, export, or delete saved transcripts persisted in MongoDB via the
-              VoiceBridge REST API.
+              Browse, search, edit, export, or delete saved transcripts persisted in Supabase
+              PostgreSQL via the VoiceBridge REST API.
             </p>
           </div>
           <span className="mt-6 inline-flex items-center gap-1.5 text-sm font-semibold text-brand-600 group-hover:gap-2.5 dark:text-brand-400">
@@ -262,7 +262,7 @@ export function DashboardView({
             {
               step: '04',
               title: 'Save or Export',
-              desc: 'Copy to clipboard, download as a .txt file, or save sessions directly to your MongoDB history.',
+              desc: 'Copy to clipboard, download as a .txt file, or save sessions directly to your Supabase history.',
               icon: Database,
             },
           ].map((item) => {

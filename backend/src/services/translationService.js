@@ -221,7 +221,7 @@ async function translateWithMyMemory({ text, source, target }) {
   const baseUrl =
     process.env.TRANSLATION_API_URL?.trim() || 'https://api.mymemory.translated.net/get';
 
-  // MyMemory accepts up to ~500 bytes per GET request reliably; chunk long text by sentences/lines.
+  // MyMemory accepts up to ~500 UTF-8 bytes per GET request reliably; chunk by UTF-8 byte length.
   const chunks = splitTextIntoChunks(text, 450);
   const translatedChunks = [];
 
@@ -278,21 +278,48 @@ async function translateWithMyMemory({ text, source, target }) {
   };
 }
 
-function splitTextIntoChunks(text, maxLength) {
-  if (text.length <= maxLength) return [text];
+export function splitTextIntoChunks(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text];
 
-  const words = text.split(/\s+/);
+  const words = text.split(/\s+/).filter(Boolean);
   const chunks = [];
   let current = '';
 
+  const pushOversizedWord = (word) => {
+    let piece = '';
+    for (const ch of word) {
+      const next = piece + ch;
+      if (Buffer.byteLength(next, 'utf8') <= maxBytes) {
+        piece = next;
+      } else {
+        if (piece) chunks.push(piece);
+        piece = ch;
+      }
+    }
+    if (piece) current = piece;
+  };
+
   for (const word of words) {
     if (!current) {
-      current = word;
-    } else if (current.length + 1 + word.length <= maxLength) {
-      current += ` ${word}`;
+      if (Buffer.byteLength(word, 'utf8') <= maxBytes) {
+        current = word;
+      } else {
+        pushOversizedWord(word);
+      }
+      continue;
+    }
+
+    const candidate = `${current} ${word}`;
+    if (Buffer.byteLength(candidate, 'utf8') <= maxBytes) {
+      current = candidate;
     } else {
       chunks.push(current);
-      current = word;
+      current = '';
+      if (Buffer.byteLength(word, 'utf8') <= maxBytes) {
+        current = word;
+      } else {
+        pushOversizedWord(word);
+      }
     }
   }
   if (current) chunks.push(current);

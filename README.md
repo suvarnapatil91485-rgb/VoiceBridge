@@ -2,7 +2,7 @@
 
 > **Every Voice Matters. Every Word Connects.**
 
-VoiceBridge is a full-stack, accessibility-first communication assistant designed to help individuals with hearing or speech difficulties communicate effortlessly. It turns spoken words into live, readable captions in real time, converts typed text into natural spoken audio using browser-native voices, and persists conversation transcripts in MongoDB through a Node.js + Express REST API.
+VoiceBridge is a full-stack, accessibility-first communication assistant designed to help individuals with hearing or speech differences communicate effortlessly. It turns spoken words into live, readable, and translatable captions in real time, converts typed text into natural spoken audio using browser-native voices, and persists conversation transcripts in **Supabase PostgreSQL** through a **Node.js + Express** REST API.
 
 ---
 
@@ -14,8 +14,9 @@ People who are deaf, hard of hearing, mute, or experiencing temporary speech cha
 
 VoiceBridge unifies two-way accessible communication into one clean, responsive dashboard:
 
-- **Privacy-First Speech Processing:** Both Speech-to-Text (`SpeechRecognition` / `webkitSpeechRecognition`) and Text-to-Speech (`window.speechSynthesis`) execute directly inside the browser with zero paid API keys and zero audio uploads.
-- **Persistent Transcript History:** Users can save, search, filter, edit, export (`.txt`), and delete conversation sessions stored in MongoDB via a validated Node.js + Express backend.
+- **Privacy-First Speech Processing:** Both Speech-to-Text (`SpeechRecognition` / `webkitSpeechRecognition`) and Text-to-Speech (`window.speechSynthesis`) execute directly inside the browser with zero audio uploads to the VoiceBridge server.
+- **Real Multilingual Translation:** Backend `/api/translate` integrates with real translation providers (`mymemory` free tier by default, or `google`, `azure`, and `libretranslate` via environment variables).
+- **Persistent Transcript History:** Users can save, search, filter, edit, export (`.txt`), and delete conversation sessions stored in **Supabase PostgreSQL** via a validated Node.js + Express backend.
 - **Built-In Accessibility Controls:** Instant Light/Dark themes, High Contrast mode, adjustable font sizes (`A`, `A+`, `A++`), keyboard navigation, ARIA live announcements, and `Alt + M` microphone shortcut.
 
 ---
@@ -23,25 +24,25 @@ VoiceBridge unifies two-way accessible communication into one clean, responsive 
 ## Features
 
 ### 1. Multilingual Speech-to-Text & Translation
-- Select separate **Spoken / Input Language** and **Output Text Language** (including **English**, **Hindi**, **Kannada**, **Tamil**, **Telugu**, **Malayalam**, **Marathi**, Bengali, Gujarati, Punjabi, Spanish, French, German, Italian, Portuguese, Arabic, Japanese, Korean, and Chinese).
+- Select separate **Spoken / Input Language** and **Desired Output Text Language** (including **English**, **Hindi**, **Kannada**, **Tamil**, **Telugu**, **Malayalam**, **Marathi**, Bengali, Gujarati, Punjabi, Spanish, French, German, Italian, Portuguese, Arabic, Japanese, Korean, and Chinese).
 - Start and stop microphone controls (permission requested only when clicking Start).
 - Real-time interim and finalized transcription in a large, editable textarea.
-- Automatic or manual translation via the backend `/api/translate` service whenever the output language differs from the spoken language.
+- Automatic or manual translation via `/api/translate` whenever the output language differs from the spoken language.
 - Side-by-side display of both **Original Transcription** and **Translated Output**, with Copy, `.txt` download (individual or bilingual), and Speak Aloud actions for both versions.
 - Live pulsing microphone animation, real-time audio waveform visualizer, and clear error handling for unsupported browsers, mic permissions, or unavailable translation services.
 
 ### 2. Text-to-Speech Studio
 - Convert typed messages into spoken audio using `window.speechSynthesis`.
-- **Play**, **Pause / Resume**, and **Stop** controls.
-- Voice & language selection populated from available OS/browser system voices.
+- **Speak**, **Pause / Resume**, and **Stop** controls.
+- Voice & language selection populated from available OS/browser system voices (with graceful fallback when voices are unavailable).
 - Adjustable speaking speed (`0.6x` – `1.6x`) and pitch (`0.7` – `1.5`).
 - One-tap **Quick Phrases** for rapid everyday communication.
 
 ### 3. Transcript Management & History
 - Live word and character counters.
 - Copy to clipboard, clear text, or download any transcript as a `.txt` file.
-- Save transcripts with language, timestamp, and session metadata (`sessionId`, `sessionTitle`, `source`, `durationSeconds`, `userAgent`) to MongoDB.
-- Dedicated **History** page to search, filter by language, edit, speak aloud, download, or delete saved transcripts.
+- Save transcripts with original text, translated text, input/output languages, timestamps, and session metadata (`session_id`, `session_title`, `source`, `duration_seconds`, `user_agent`) to Supabase PostgreSQL.
+- Dedicated **History** page to search, filter by language, edit, speak aloud, download, or delete saved transcripts (with confirmation).
 
 ### 4. Accessibility & UX
 - Responsive sidebar navigation on desktop and slide-out drawer navigation on mobile/tablet.
@@ -60,7 +61,7 @@ VoiceBridge unifies two-way accessible communication into one clean, responsive 
 
 ### Backend (`/backend`)
 - **Node.js** + **Express**
-- **MongoDB** + **Mongoose**
+- **Supabase PostgreSQL** via `@supabase/supabase-js`
 - **Helmet**, **CORS**, and **dotenv**
 - Built-in `node:test` API test suite
 
@@ -73,29 +74,33 @@ VoiceBridge unifies two-way accessible communication into one clean, responsive 
 ├── backend/
 │   ├── src/
 │   │   ├── config/
-│   │   │   └── db.js                 # MongoDB connection & status helper
+│   │   │   └── supabase.js             # Supabase client & live DB health helper
 │   │   ├── controllers/
-│   │   │   └── transcriptController.js
+│   │   │   └── transcriptController.js # CRUD handlers for transcripts table
 │   │   ├── middleware/
-│   │   │   ├── errorHandler.js       # Central error, 404, and DB readiness handlers
-│   │   │   └── validateTranscript.js # Input & ObjectId validation
-│   │   ├── models/
-│   │   │   └── Transcript.js         # Mongoose schema (text, language, timestamps, session)
+│   │   │   ├── errorHandler.js         # Central error, 404, and DB readiness handlers
+│   │   │   ├── validateTranscript.js   # UUID & transcript payload validation
+│   │   │   └── validateTranslate.js    # Translation request validation
 │   │   ├── routes/
-│   │   │   └── transcriptRoutes.js
-│   │   ├── app.js                    # Express app factory
-│   │   └── server.js                 # Server bootstrap & graceful shutdown
+│   │   │   ├── transcriptRoutes.js
+│   │   │   └── translateRoutes.js
+│   │   ├── services/
+│   │   │   └── translationService.js   # MyMemory / Google / Azure / LibreTranslate
+│   │   ├── app.js                      # Express app factory
+│   │   └── server.js                   # Server bootstrap & graceful shutdown
+│   ├── supabase/
+│   │   └── schema.sql                  # Non-destructive PostgreSQL schema script
 │   ├── tests/
-│   │   └── transcripts.test.js
+│   │   └── transcripts.test.js         # node:test integration & unit test suite
 │   ├── .env.example
 │   └── package.json
 ├── frontend/
 │   ├── src/
-│   │   ├── components/               # Dashboard, STT, TTS, History, About, Sidebar, Toolbar
+│   │   ├── components/                 # Dashboard, STT, TTS, History, About, Sidebar, Toolbar
 │   │   ├── constants/
-│   │   ├── hooks/                    # useSpeechRecognition, useSpeechSynthesis
+│   │   ├── hooks/                      # useSpeechRecognition, useSpeechSynthesis
 │   │   ├── types/
-│   │   ├── utils/                    # REST API client, session & export helpers
+│   │   ├── utils/                      # REST API client, session & export helpers
 │   │   ├── App.tsx
 │   │   ├── index.css
 │   │   └── main.tsx
@@ -109,24 +114,33 @@ VoiceBridge unifies two-way accessible communication into one clean, responsive 
 
 ---
 
-## Setup Instructions
+## Local Setup Instructions
 
 ### Prerequisites
 - **Node.js** v18+ (tested with Node.js v24)
-- **MongoDB** (either a local MongoDB Community Server on `mongodb://127.0.0.1:27017` or a free **MongoDB Atlas** cluster URI)
+- A **Supabase** project (free tier works)
 
-### 1. Configure & Start the Backend
+### 1. Create the Supabase Table
+1. Open your Supabase project dashboard and go to **SQL Editor**.
+2. Paste and run the contents of [`backend/supabase/schema.sql`](backend/supabase/schema.sql).
+   - The script uses `CREATE TABLE IF NOT EXISTS` and `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` so it safely initializes a new table or upgrades an existing `transcripts` table without deleting data.
+3. From **Project Settings → API** (or **Data API / API Keys**), copy:
+   - **Project URL** → `SUPABASE_URL`
+   - **Service Role Secret Key** (`service_role`) → `SUPABASE_SERVICE_ROLE_KEY` (keep this strictly on the backend!)
+
+### 2. Configure & Start the Backend
 
 ```bash
 cd backend
 npm install
 ```
 
-Create a `.env` file in `backend/` (you can copy `.env.example`):
+Create `backend/.env` from `backend/.env.example`:
 
 ```env
 PORT=5000
-MONGODB_URI=mongodb://127.0.0.1:27017/voicebridge
+SUPABASE_URL=https://your-project-ref.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 CORS_ORIGIN=http://localhost:5173
 
 # Translation API configuration (Backend-only; never expose keys to the browser)
@@ -138,7 +152,11 @@ TRANSLATION_API_REGION=
 TRANSLATION_EMAIL=
 ```
 
-> If you are using **MongoDB Atlas**, replace `MONGODB_URI` with your `mongodb+srv://...` connection string. For production translation with Google Cloud Translation or Azure Translator, set `TRANSLATION_PROVIDER` to `google` or `azure` and supply `TRANSLATION_API_KEY` (and `TRANSLATION_API_REGION` for Azure).
+#### Translation Provider Options & Limits
+- **`mymemory` (default, no API key required):** Uses MyMemory's documented REST API (`https://api.mymemory.translated.net/get`). Free tier allows ~5,000 characters/day anonymously, or ~50,000 characters/day if you set `TRANSLATION_EMAIL` to a valid contact email. Each request is chunked under 450 UTF-8 bytes automatically.
+- **`google`:** Google Cloud Translation v2 (`https://translation.googleapis.com/language/translate/v2`). Requires `TRANSLATION_API_KEY`.
+- **`azure`:** Microsoft Azure Translator v3 (`https://api.cognitive.microsofttranslator.com/translate`). Requires `TRANSLATION_API_KEY` and `TRANSLATION_API_REGION`.
+- **`libretranslate`:** Self-hosted or hosted LibreTranslate endpoint. Requires `TRANSLATION_API_URL` (and `TRANSLATION_API_KEY` if your instance requires one).
 
 Start the backend server:
 
@@ -160,7 +178,7 @@ Run backend tests:
 npm test
 ```
 
-### 2. Configure & Start the Frontend
+### 3. Configure & Start the Frontend
 
 Open a second terminal:
 
@@ -195,14 +213,23 @@ npm run build
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/health` | Returns backend, MongoDB, and translation provider status |
+| `GET` | `/` | Basic service status and health endpoint pointer |
+| `GET` | `/api/health` | Returns backend, Supabase PostgreSQL, and translation provider status |
 | `GET` | `/api/translate/status` | Reports configured translation provider status |
 | `POST` | `/api/translate` | Translates `text` from `sourceLanguage` to `targetLanguage` via configured backend provider |
 | `GET` | `/api/transcripts` | Lists saved transcripts (supports `?search=`, `?language=`, `?page=`, `?limit=`) |
-| `GET` | `/api/transcripts/:id` | Retrieves a single transcript by MongoDB ObjectId |
-| `POST` | `/api/transcripts` | Saves a new transcript (`text`, `language`, `languageLabel`, `recordedAt`, `session`) |
-| `PUT` / `PATCH` | `/api/transcripts/:id` | Updates transcript `text`, `language`, `languageLabel`, or `sessionTitle` |
-| `DELETE` | `/api/transcripts/:id` | Deletes a saved transcript |
+| `GET` | `/api/transcripts/:id` | Retrieves a single transcript by UUID |
+| `POST` | `/api/transcripts` | Saves a new transcript (`original_text`, `translated_text`, `input_language`, `output_language`, `session_id`, `session_title`, `source`, `duration_seconds`, `user_agent`) |
+| `PUT` / `PATCH` | `/api/transcripts/:id` | Updates transcript fields (`original_text`, `translated_text`, `input_language`, `output_language`, `session_title`, `source`, `duration_seconds`) |
+| `DELETE` | `/api/transcripts/:id` | Deletes a saved transcript by UUID |
+
+---
+
+## Security & Privacy Notes
+
+- **Backend-Only Secrets:** `SUPABASE_SERVICE_ROLE_KEY` and `TRANSLATION_API_KEY` are read exclusively on the Express backend and are never exposed to the browser or prefixed with `VITE_`.
+- **`.gitignore`:** `.env`, `.env.local`, and `.env.*.local` are excluded from Git.
+- **Row Level Security (RLS) & Auth Limitation:** `public.transcripts` has RLS enabled (`ALTER TABLE public.transcripts ENABLE ROW LEVEL SECURITY;`), which blocks direct unauthenticated `anon` access from Supabase PostgREST. However, because VoiceBridge currently has no user login/authentication flow, the Express backend uses `SUPABASE_SERVICE_ROLE_KEY` (which bypasses RLS) to manage a shared transcript history table. Before scaling to multi-user public production, add user authentication (e.g., Supabase Auth JWT verification on the backend or per-user `user_id` RLS policies) and API rate limiting.
 
 ---
 
@@ -213,44 +240,44 @@ npm run build
 | Google Chrome (Desktop / Android) | Full support | Full support |
 | Microsoft Edge | Full support | Full support |
 | Apple Safari | Supported (`webkitSpeechRecognition`) | Full support |
-| Mozilla Firefox | Limited / Disabled by default | Full support |
+| Mozilla Firefox | Not supported by default (shows manual-input fallback) | Full support |
 
-*Note: Language availability (such as Hindi `hi-IN` and Kannada `kn-IN`) depends on the browser's speech service and the voices installed on your operating system.*
-
----
-
-## Screenshots
-
-- `[Dashboard Screenshot Placeholder]` — Overview cards, system status, and quick-start guide
-- `[Speech-to-Text Studio Screenshot Placeholder]` — Live captions, pulsing mic, waveform visualizer, and transcript export
-- `[Text-to-Speech Studio Screenshot Placeholder]` — Voice selector, rate/pitch controls, and quick phrases
-- `[History Page Screenshot Placeholder]` — Searchable MongoDB transcript archive with inline editing
+*Note: Language availability (such as Hindi `hi-IN`, Kannada `kn-IN`, Tamil `ta-IN`, Telugu `te-IN`, Malayalam `ml-IN`, and Marathi `mr-IN`) depends on the browser's speech engine and the voices installed on your operating system.*
 
 ---
 
-## GitHub & Vercel Deployment
+## Deployment Guide (Supabase + Render + Vercel)
 
-### Push to GitHub
+### Step 1 — Database (Supabase)
+1. Ensure [`backend/supabase/schema.sql`](backend/supabase/schema.sql) has been executed in your Supabase SQL Editor.
+2. Keep your `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` ready for Render.
 
-```bash
-git init
-git add .
-git commit -m "Build full-stack VoiceBridge accessibility assistant"
-git branch -M main
-git remote add origin https://github.com/<your-username>/<your-repo>.git
-git push -u origin main
-```
+### Step 2 — Backend (Render Web Service)
+1. Create a new **Web Service** on Render connected to this GitHub repository.
+2. Configure build & start settings:
+   - **Root Directory:** `backend`
+   - **Build Command:** `npm install`
+   - **Start Command:** `npm start`
+   - **Health Check Path:** `/api/health`
+3. Set Environment Variables on Render:
+   - `NODE_ENV=production`
+   - `PORT=5000` (or leave Render's injected `PORT`)
+   - `SUPABASE_URL=https://your-project-ref.supabase.co`
+   - `SUPABASE_SERVICE_ROLE_KEY=your-service-role-key`
+   - `CORS_ORIGIN=https://your-frontend.vercel.app` (set after deploying Vercel, or comma-separated for multiple domains)
+   - `TRANSLATION_PROVIDER=mymemory` (or `google` / `azure` / `libretranslate`)
+   - `TRANSLATION_EMAIL=your-email@example.com` (recommended for MyMemory higher free quota)
+   - `TRANSLATION_API_KEY=` (required for `google` or `azure`)
+   - `TRANSLATION_API_REGION=` (required for `azure`)
+   - `TRANSLATION_API_URL=` (required for `libretranslate`)
 
-### Deploy Frontend to Vercel
-
-1. Install the Vercel CLI (or connect your GitHub repository in the Vercel dashboard):
-   ```bash
-   npm install -g vercel
-   ```
-2. Deploy the `frontend` directory:
-   ```bash
-   cd frontend
-   vercel --prod
-   ```
-3. In your Vercel project settings, set **Root Directory** to `frontend` and configure the environment variable:
-   - `VITE_API_BASE_URL` = your deployed Express backend URL (e.g., `https://your-voicebridge-api.onrender.com`), and set `CORS_ORIGIN` on the backend to your Vercel domain.
+### Step 3 — Frontend (Vercel)
+1. Import the GitHub repository in Vercel.
+2. Configure project settings:
+   - **Root Directory:** `frontend`
+   - **Framework Preset:** `Vite`
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+3. Set Environment Variable on Vercel:
+   - `VITE_API_BASE_URL=https://your-voicebridge-api.onrender.com` (no trailing slash)
+4. Deploy and copy your live Vercel URL, then set `CORS_ORIGIN` on Render to that exact Vercel origin (`https://your-app.vercel.app`).

@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: voicebridge-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5000
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: TRANSLATION_PROVIDER
+        value: mymemory
+      - key: TRANSLATION_EMAIL
+        sync: false
+      - key: TRANSLATION_API_KEY
+        sync: false
+      - key: TRANSLATION_API_URL
+        sync: false
+      - key: TRANSLATION_API_REGION
+        sync: false

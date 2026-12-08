@@ -26,7 +26,13 @@ export interface TranscriptRecord {
   translated_text: string;
   input_language: string;
   output_language: string;
+  session_id: string;
+  session_title: string;
+  source: 'speech-to-text' | 'text-to-speech';
+  duration_seconds: number;
+  user_agent: string;
   created_at: string;
+  updated_at: string;
   wordCount: number;
   characterCount: number;
 }
@@ -36,6 +42,11 @@ export interface CreateTranscriptPayload {
   translated_text?: string;
   input_language: string;
   output_language?: string;
+  session_id?: string;
+  session_title?: string;
+  source?: 'speech-to-text' | 'text-to-speech';
+  duration_seconds?: number;
+  user_agent?: string;
 }
 
 export interface UpdateTranscriptPayload {
@@ -43,6 +54,9 @@ export interface UpdateTranscriptPayload {
   translated_text?: string;
   input_language?: string;
   output_language?: string;
+  session_title?: string;
+  source?: 'speech-to-text' | 'text-to-speech';
+  duration_seconds?: number;
 }
 
 export interface HealthResponse {

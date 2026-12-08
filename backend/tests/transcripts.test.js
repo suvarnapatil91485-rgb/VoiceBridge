@@ -1,22 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import mongoose from 'mongoose';
+import dotenv from 'dotenv';
 import { createApp } from '../src/app.js';
-import { connectDatabase } from '../src/config/db.js';
-import { Transcript } from '../src/models/Transcript.js';
+import { checkSupabaseConnection, getSupabaseClient } from '../src/config/supabase.js';
+import { splitTextIntoChunks } from '../src/services/translationService.js';
+
+dotenv.config();
 
 let server;
 let baseUrl = '';
 let dbAvailable = false;
+const testSessionId = `test-session-${Date.now()}`;
 
 test.before(async () => {
-  const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/voicebridge_test';
-  try {
-    await connectDatabase(uri);
-    dbAvailable = mongoose.connection.readyState === 1;
-  } catch {
-    dbAvailable = false;
-  }
+  const dbStatus = await checkSupabaseConnection();
+  dbAvailable = dbStatus.isConnected;
 
   const app = createApp();
   await new Promise((resolve) => {
@@ -30,53 +28,110 @@ test.before(async () => {
 
 test.after(async () => {
   if (dbAvailable) {
-    await Transcript.deleteMany({ 'session.sessionId': /^test-session-/ });
-    await mongoose.connection.close();
+    const client = getSupabaseClient();
+    if (client) {
+      await client.from('transcripts').delete().eq('session_id', testSessionId);
+    }
   }
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
 });
 
-test('GET /api/health returns structured service and database status', async () => {
+test('GET / and GET /api/health return structured service and Supabase status', async () => {
+  const rootRes = await fetch(`${baseUrl}/`);
+  const rootBody = await rootRes.json();
+  assert.equal(rootRes.status, 200);
+  assert.equal(rootBody.success, true);
+  assert.equal(rootBody.service, 'voicebridge-backend');
+
   const res = await fetch(`${baseUrl}/api/health`);
   const body = await res.json();
 
   assert.equal(body.service, 'voicebridge-backend');
+  assert.equal(body.database.provider, 'supabase-postgresql');
   assert.equal(typeof body.database.status, 'string');
   assert.equal(body.database.isConnected, dbAvailable);
   assert.equal(res.status, dbAvailable ? 200 : 503);
 });
 
-test('Unknown routes return 404 JSON error', async () => {
+test('Unknown routes return 404 JSON error and malformed JSON returns 400', async () => {
   const res = await fetch(`${baseUrl}/api/does-not-exist`);
   const body = await res.json();
 
   assert.equal(res.status, 404);
   assert.equal(body.success, false);
   assert.equal(body.error.code, 'ROUTE_NOT_FOUND');
+
+  const badJsonRes = await fetch(`${baseUrl}/api/translate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{"text": ',
+  });
+  const badJsonBody = await badJsonRes.json();
+  assert.equal(badJsonRes.status, 400);
+  assert.equal(badJsonBody.error.code, 'INVALID_JSON');
 });
 
-test('CRUD and validation against live MongoDB when connected', async (t) => {
+test('CORS handles trailing slashes in CORS_ORIGIN and rejects disallowed origins', async () => {
+  const prevCors = process.env.CORS_ORIGIN;
+  process.env.CORS_ORIGIN = 'https://voicebridge.vercel.app/';
+
+  const tempApp = createApp();
+  let tempServer;
+  try {
+    const tempBase = await new Promise((resolve) => {
+      tempServer = tempApp.listen(0, '127.0.0.1', () => {
+        const addr = tempServer.address();
+        resolve(`http://127.0.0.1:${addr.port}`);
+      });
+    });
+
+    const allowedRes = await fetch(`${tempBase}/`, {
+      headers: { Origin: 'https://voicebridge.vercel.app' },
+    });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(
+      allowedRes.headers.get('access-control-allow-origin'),
+      'https://voicebridge.vercel.app'
+    );
+
+    const blockedRes = await fetch(`${tempBase}/`, {
+      headers: { Origin: 'https://untrusted.example.com' },
+    });
+    assert.equal(blockedRes.status, 403);
+  } finally {
+    if (tempServer) {
+      await new Promise((resolve) => tempServer.close(resolve));
+    }
+    if (prevCors === undefined) {
+      delete process.env.CORS_ORIGIN;
+    } else {
+      process.env.CORS_ORIGIN = prevCors;
+    }
+  }
+});
+
+test('Transcripts CRUD and validation against live Supabase PostgreSQL when connected', async (t) => {
   if (!dbAvailable) {
     const res = await fetch(`${baseUrl}/api/transcripts`);
     const body = await res.json();
     assert.equal(res.status, 503);
-    assert.equal(body.error.code, 'DATABASE_UNAVAILABLE');
-    t.skip('MongoDB server is not reachable at MONGODB_URI; verified 503 error handling.');
+    assert.ok(['DATABASE_UNAVAILABLE', 'DATABASE_SCHEMA_MISSING', 'DATABASE_ERROR', 'DATABASE_AUTH_ERROR'].includes(body.error.code));
+    t.skip('Supabase PostgreSQL is not configured/connected in this environment; verified 503 error handling.');
     return;
   }
 
-  // 1. Input validation: empty text
+  // 1. Input validation: empty original_text
   const invalidRes = await fetch(`${baseUrl}/api/transcripts`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: '   ', language: 'en-US' }),
+    body: JSON.stringify({ original_text: '   ', input_language: 'en-US' }),
   });
   assert.equal(invalidRes.status, 400);
 
-  // 2. Input validation: invalid ObjectId
-  const badIdRes = await fetch(`${baseUrl}/api/transcripts/not-an-object-id`);
+  // 2. Input validation: invalid UUID
+  const badIdRes = await fetch(`${baseUrl}/api/transcripts/not-a-uuid`);
   assert.equal(badIdRes.status, 400);
 
   // 3. Create transcript
@@ -84,48 +139,49 @@ test('CRUD and validation against live MongoDB when connected', async (t) => {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      text: 'Hello from VoiceBridge automated test.',
-      language: 'en-US',
-      languageLabel: 'English (United States)',
-      session: {
-        sessionId: 'test-session-001',
-        sessionTitle: 'Automated Test Session',
-        source: 'speech-to-text',
-        durationSeconds: 12,
-      },
+      original_text: 'Hello from VoiceBridge automated test.',
+      translated_text: 'नमस्ते वॉइसब्रिज स्वचालित परीक्षण से।',
+      input_language: 'en-US',
+      output_language: 'hi-IN',
+      session_id: testSessionId,
+      session_title: 'Automated Test Session',
+      source: 'speech-to-text',
+      duration_seconds: 12,
     }),
   });
   const createdBody = await createRes.json();
   assert.equal(createRes.status, 201);
   assert.equal(createdBody.success, true);
   assert.equal(createdBody.data.wordCount, 5);
-  const createdId = createdBody.data._id;
+  assert.equal(createdBody.data.session_title, 'Automated Test Session');
+  assert.equal(createdBody.data.source, 'speech-to-text');
+  const createdId = createdBody.data.id;
 
-  // 4. List transcripts
-  const listRes = await fetch(`${baseUrl}/api/transcripts?search=VoiceBridge`);
+  // 4. List & search transcripts
+  const listRes = await fetch(`${baseUrl}/api/transcripts?search=VoiceBridge&language=en-US`);
   const listBody = await listRes.json();
   assert.equal(listRes.status, 200);
-  assert.ok(listBody.data.some((item) => item._id === createdId));
+  assert.ok(listBody.data.some((item) => item.id === createdId));
 
   // 5. Get by ID
   const getRes = await fetch(`${baseUrl}/api/transcripts/${createdId}`);
   const getBody = await getRes.json();
   assert.equal(getRes.status, 200);
-  assert.equal(getBody.data._id, createdId);
+  assert.equal(getBody.data.id, createdId);
 
   // 6. Update transcript
   const updateRes = await fetch(`${baseUrl}/api/transcripts/${createdId}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      text: 'Updated transcript text for VoiceBridge.',
-      sessionTitle: 'Updated Test Session',
+      original_text: 'Updated transcript text for VoiceBridge.',
+      session_title: 'Updated Test Session',
     }),
   });
   const updateBody = await updateRes.json();
   assert.equal(updateRes.status, 200);
-  assert.equal(updateBody.data.text, 'Updated transcript text for VoiceBridge.');
-  assert.equal(updateBody.data.session.sessionTitle, 'Updated Test Session');
+  assert.equal(updateBody.data.original_text, 'Updated transcript text for VoiceBridge.');
+  assert.equal(updateBody.data.session_title, 'Updated Test Session');
 
   // 7. Delete transcript
   const deleteRes = await fetch(`${baseUrl}/api/transcripts/${createdId}`, {
@@ -136,6 +192,15 @@ test('CRUD and validation against live MongoDB when connected', async (t) => {
   // 8. Verify 404 after delete
   const afterDeleteRes = await fetch(`${baseUrl}/api/transcripts/${createdId}`);
   assert.equal(afterDeleteRes.status, 404);
+});
+
+test('splitTextIntoChunks respects UTF-8 byte limits for multi-byte scripts', () => {
+  const kannadaSentence = 'ನಮಸ್ಕಾರ ಇದು ವಾಯ್ಸ್‌ಬ್ರಿಡ್ಜ್ ಕನ್ನಡ ಪರೀಕ್ಷಾ ವಾಕ್ಯವಾಗಿದೆ '.repeat(15);
+  const chunks = splitTextIntoChunks(kannadaSentence, 450);
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) {
+    assert.ok(Buffer.byteLength(chunk, 'utf8') <= 450);
+  }
 });
 
 test('POST /api/translate validates inputs and handles same-language passthrough', async () => {

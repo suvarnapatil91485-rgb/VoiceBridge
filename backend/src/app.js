@@ -2,7 +2,7 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { checkSupabaseConnection } from './config/supabase.js';
-import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { AppError, errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import transcriptRoutes from './routes/transcriptRoutes.js';
 import translateRoutes from './routes/translateRoutes.js';
 import { getTranslationConfigStatus } from './services/translationService.js';
@@ -12,17 +12,23 @@ export function createApp() {
 
   const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
+  app.disable('x-powered-by');
   app.use(helmet());
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        const normalizedOrigin = origin ? origin.replace(/\/+$/, '') : '';
+        if (
+          !origin ||
+          allowedOrigins.includes('*') ||
+          allowedOrigins.includes(normalizedOrigin)
+        ) {
           return callback(null, true);
         }
-        return callback(new Error(`Origin ${origin} is not allowed by CORS policy.`));
+        return callback(new AppError(`Origin ${origin} is not allowed by CORS policy.`, 403, 'CORS_NOT_ALLOWED'));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization'],
@@ -30,6 +36,15 @@ export function createApp() {
   );
 
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/', (req, res) => {
+    res.status(200).json({
+      success: true,
+      service: 'voicebridge-backend',
+      message: 'VoiceBridge API is running.',
+      health: '/api/health',
+    });
+  });
 
   app.get('/api/health', async (req, res) => {
     const db = await checkSupabaseConnection();
