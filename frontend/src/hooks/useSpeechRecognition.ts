@@ -176,11 +176,56 @@ export function useSpeechRecognition({
       recognitionRef.current = recognition;
 
       recognition.onstart = () => {
-        setIsListening(true);
-        if (!mediaStreamRef.current) {
-          void startAudioVisualizer();
-        }
-      };
+  console.log('[VoiceBridge STT] Recognition started');
+  setIsListening(true);
+
+  if (!mediaStreamRef.current) {
+    void startAudioVisualizer();
+  }
+};
+
+recognition.onspeechstart = () => {
+  console.log('[VoiceBridge STT] Speech detected');
+};
+
+recognition.onspeechend = () => {
+  console.log('[VoiceBridge STT] Speech ended');
+};
+
+recognition.onsoundstart = () => {
+  console.log('[VoiceBridge STT] Microphone sound detected');
+  lastActivityRef.current = Date.now();
+};
+
+recognition.onresult = (event: SpeechRecognitionEvent) => {
+  console.log('[VoiceBridge STT] Result received:', event.results);
+
+  lastActivityRef.current = Date.now();
+  setErrorMessage((prev) =>
+    prev && prev.startsWith('No speech was detected') ? null : prev
+  );
+
+  let finalText = '';
+  let interimText = '';
+
+  for (let i = event.resultIndex; i < event.results.length; i += 1) {
+    const result = event.results[i];
+    const transcriptPiece = result[0]?.transcript ?? '';
+
+    if (result.isFinal) {
+      finalText += transcriptPiece;
+    } else {
+      interimText += transcriptPiece;
+    }
+  }
+
+  if (finalText.trim()) {
+    console.log('[VoiceBridge STT] Final transcript:', finalText);
+    onFinalRef.current(finalText);
+  }
+
+  setInterimTranscript(interimText);
+};
 
       recognition.onsoundstart = () => {
         lastActivityRef.current = Date.now();
