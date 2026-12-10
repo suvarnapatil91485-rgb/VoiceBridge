@@ -100,15 +100,18 @@ export function errorHandler(err, req, res, _next) {
       },
     });
   }
-console.error('[VoiceBridge API Error]', {
-  method: req.method,
-  path: req.originalUrl,
-  code: err.code,
-  message: err.message,
-  stack: err.stack,
-});
   const statusCode = err.statusCode || 500;
   const code = err.code || 'INTERNAL_SERVER_ERROR';
+
+  if (statusCode >= 500) {
+    console.error('[VoiceBridge API Error]', {
+      method: req.method,
+      path: req.originalUrl,
+      code,
+      message: err.message,
+      stack: err.stack,
+    });
+  }
   const message =
     statusCode >= 500 && process.env.NODE_ENV === 'production'
       ? 'An unexpected server error occurred.'

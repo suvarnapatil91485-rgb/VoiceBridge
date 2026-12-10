@@ -1,5 +1,7 @@
 export type NavTab = 'dashboard' | 'stt' | 'tts' | 'history' | 'about';
 
+export type SttEngineMode = 'browser' | 'cloud';
+
 export type FontSizeLevel = 'normal' | 'large' | 'xlarge';
 
 export type ThemeMode = 'light' | 'dark';
@@ -59,6 +61,14 @@ export interface UpdateTranscriptPayload {
   duration_seconds?: number;
 }
 
+export interface SttTranscriptionResult {
+  text: string;
+  language: string;
+  provider: string;
+  model: string;
+  fileName: string;
+}
+
 export interface HealthResponse {
   success: boolean;
   service: string;
@@ -75,6 +85,13 @@ export interface HealthResponse {
     provider: string;
     configured: boolean;
     hasApiKey: boolean;
+  };
+  stt?: {
+    provider: string;
+    configured: boolean;
+    hasApiKey: boolean;
+    model: string | null;
+    maxFileSizeMb: number;
   };
 }
 

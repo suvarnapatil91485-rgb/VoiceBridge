@@ -23,13 +23,13 @@ VoiceBridge unifies two-way accessible communication into one clean, responsive 
 
 ## Features
 
-### 1. Multilingual Speech-to-Text & Translation
+### 1. Multilingual Speech-to-Text, Cloud Fallback & Audio Upload
 - Select separate **Spoken / Input Language** and **Desired Output Text Language** (including **English**, **Hindi**, **Kannada**, **Tamil**, **Telugu**, **Malayalam**, **Marathi**, Bengali, Gujarati, Punjabi, Spanish, French, German, Italian, Portuguese, Arabic, Japanese, Korean, and Chinese).
-- Start and stop microphone controls (permission requested only when clicking Start).
-- Real-time interim and finalized transcription in a large, editable textarea.
+- **Live Browser Speech (Web Speech API):** Start and stop microphone controls with real-time interim and finalized transcription, Android-compatible single-utterance restart handling, and zero `getUserMedia` mic-lock contention.
+- **Cloud Mic Fallback (`MediaRecorder` → `/api/stt/transcribe`):** Switchable fallback when browser Web Speech is unsupported or reports a network error.
+- **Upload Recorded Audio → Text:** Drag-and-drop or upload pre-recorded `.mp3`, `.wav`, `.m4a`, `.ogg`, `.webm`, `.flac`, or `.mp4` files (up to 25 MB), preview audio in-browser, and transcribe directly into the editable transcript panel.
 - Automatic or manual translation via `/api/translate` whenever the output language differs from the spoken language.
 - Side-by-side display of both **Original Transcription** and **Translated Output**, with Copy, `.txt` download (individual or bilingual), and Speak Aloud actions for both versions.
-- Live pulsing microphone animation, real-time audio waveform visualizer, and clear error handling for unsupported browsers, mic permissions, or unavailable translation services.
 
 ### 2. Text-to-Speech Studio
 - Convert typed messages into spoken audio using `window.speechSynthesis`.
@@ -144,13 +144,26 @@ SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 CORS_ORIGIN=http://localhost:5173
 
 # Translation API configuration (Backend-only; never expose keys to the browser)
-# Supported providers: google | azure | libretranslate | mymemory
+# Supported providers: google | google-web | azure | libretranslate | mymemory
 TRANSLATION_PROVIDER=mymemory
 TRANSLATION_API_KEY=
 TRANSLATION_API_URL=
 TRANSLATION_API_REGION=
 TRANSLATION_EMAIL=
+
+# Speech-to-Text backend configuration (Backend-only; powers Audio File Upload & Cloud Mic Fallback)
+# Supported providers: groq | openai | deepgram | huggingface
+STT_PROVIDER=groq
+STT_API_KEY=
+STT_MODEL=
+STT_API_URL=
 ```
+
+#### Backend Speech-to-Text Provider Options (Audio Upload & Cloud Mic Fallback)
+- **`groq` (Recommended free tier):** Uses Groq's OpenAI-compatible Whisper endpoint (`whisper-large-v3-turbo`). Supports English, Hindi, Kannada, Tamil, Telugu, Malayalam, Marathi, and 90+ languages. Set `STT_PROVIDER=groq` and `STT_API_KEY=<your-groq-api-key>`.
+- **`openai`:** Uses OpenAI Audio Transcriptions (`whisper-1`). Set `STT_PROVIDER=openai` and `STT_API_KEY=<your-openai-key>`.
+- **`deepgram`:** Uses Deepgram Nova-2 REST API. Set `STT_PROVIDER=deepgram` and `STT_API_KEY=<your-deepgram-key>`.
+- **`huggingface`:** Uses Hugging Face Whisper inference API. Set `STT_PROVIDER=huggingface` and `STT_API_KEY=<your-hf-token>`.
 
 #### Translation Provider Options & Limits
 - **`mymemory` (default, no API key required):** Uses MyMemory's documented REST API (`https://api.mymemory.translated.net/get`). Free tier allows ~5,000 characters/day anonymously, or ~50,000 characters/day if you set `TRANSLATION_EMAIL` to a valid contact email. Each request is chunked under 450 UTF-8 bytes automatically.
@@ -214,7 +227,9 @@ npm run build
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/` | Basic service status and health endpoint pointer |
-| `GET` | `/api/health` | Returns backend, Supabase PostgreSQL, and translation provider status |
+| `GET` | `/api/health` | Returns backend, Supabase PostgreSQL, translation, and STT provider status |
+| `GET` | `/api/stt/status` | Reports configured backend Speech-to-Text provider status |
+| `POST` | `/api/stt/transcribe` | Transcribes an uploaded audio file (`multipart/form-data` field `audio`, max 25 MB) |
 | `GET` | `/api/translate/status` | Reports configured translation provider status |
 | `POST` | `/api/translate` | Translates `text` from `sourceLanguage` to `targetLanguage` via configured backend provider |
 | `GET` | `/api/transcripts` | Lists saved transcripts (supports `?search=`, `?language=`, `?page=`, `?limit=`) |

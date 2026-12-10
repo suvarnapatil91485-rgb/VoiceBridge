@@ -27,3 +27,11 @@ services:
         sync: false
       - key: TRANSLATION_API_REGION
         sync: false
+      - key: STT_PROVIDER
+        value: groq
+      - key: STT_API_KEY
+        sync: false
+      - key: STT_MODEL
+        sync: false
+      - key: STT_API_URL
+        sync: false

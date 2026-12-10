@@ -2,9 +2,11 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { checkSupabaseConnection } from './config/supabase.js';
-import { AppError, errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { errorHandler, notFoundHandler, AppError } from './middleware/errorHandler.js';
+import sttRoutes from './routes/sttRoutes.js';
 import transcriptRoutes from './routes/transcriptRoutes.js';
 import translateRoutes from './routes/translateRoutes.js';
+import { getSttConfigStatus } from './services/sttService.js';
 import { getTranslationConfigStatus } from './services/translationService.js';
 
 export function createApp() {
@@ -49,6 +51,7 @@ export function createApp() {
   app.get('/api/health', async (req, res) => {
     const db = await checkSupabaseConnection();
     const translation = getTranslationConfigStatus();
+    const stt = getSttConfigStatus();
     const statusCode = db.isConnected ? 200 : 503;
 
     res.status(statusCode).json({
@@ -57,9 +60,11 @@ export function createApp() {
       timestamp: new Date().toISOString(),
       database: db,
       translation,
+      stt,
     });
   });
 
+  app.use('/api/stt', sttRoutes);
   app.use('/api/translate', translateRoutes);
   app.use('/api/transcripts', transcriptRoutes);
 

@@ -3,6 +3,7 @@ import test from 'node:test';
 import dotenv from 'dotenv';
 import { createApp } from '../src/app.js';
 import { checkSupabaseConnection, getSupabaseClient } from '../src/config/supabase.js';
+import { normalizeSttLanguage } from '../src/services/sttService.js';
 import { splitTextIntoChunks } from '../src/services/translationService.js';
 
 dotenv.config();
@@ -52,6 +53,7 @@ test('GET / and GET /api/health return structured service and Supabase status', 
   assert.equal(body.database.provider, 'supabase-postgresql');
   assert.equal(typeof body.database.status, 'string');
   assert.equal(body.database.isConnected, dbAvailable);
+  assert.equal(typeof body.stt.configured, 'boolean');
   assert.equal(res.status, dbAvailable ? 200 : 503);
 });
 
@@ -278,5 +280,128 @@ test('POST /api/translate translates text using configured external translation 
     } else {
       process.env.TRANSLATION_PROVIDER = prevProvider;
     }
+  }
+});
+
+test('POST /api/stt/transcribe validates audio upload inputs and unconfigured state', async () => {
+  const noFileRes = await fetch(`${baseUrl}/api/stt/transcribe`, {
+    method: 'POST',
+    body: new FormData(),
+  });
+  const noFileBody = await noFileRes.json();
+  assert.equal(noFileRes.status, 400);
+  assert.equal(noFileBody.error.code, 'MISSING_AUDIO_FILE');
+
+  const emptyForm = new FormData();
+  emptyForm.append('audio', new Blob([], { type: 'audio/wav' }), 'empty.wav');
+  const emptyRes = await fetch(`${baseUrl}/api/stt/transcribe`, {
+    method: 'POST',
+    body: emptyForm,
+  });
+  const emptyBody = await emptyRes.json();
+  assert.equal(emptyRes.status, 400);
+  assert.equal(emptyBody.error.code, 'EMPTY_AUDIO_FILE');
+
+  const badTypeForm = new FormData();
+  badTypeForm.append('audio', new Blob(['hello'], { type: 'text/plain' }), 'notes.txt');
+  const badTypeRes = await fetch(`${baseUrl}/api/stt/transcribe`, {
+    method: 'POST',
+    body: badTypeForm,
+  });
+  const badTypeBody = await badTypeRes.json();
+  assert.equal(badTypeRes.status, 400);
+  assert.equal(badTypeBody.error.code, 'UNSUPPORTED_AUDIO_FORMAT');
+
+  const badLangForm = new FormData();
+  badLangForm.append(
+    'audio',
+    new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/wav' }),
+    'clip.wav'
+  );
+  badLangForm.append('language', 'not valid!');
+  const badLangRes = await fetch(`${baseUrl}/api/stt/transcribe`, {
+    method: 'POST',
+    body: badLangForm,
+  });
+  const badLangBody = await badLangRes.json();
+  assert.equal(badLangRes.status, 400);
+  assert.equal(badLangBody.error.code, 'VALIDATION_ERROR');
+
+  const prevProvider = process.env.STT_PROVIDER;
+  const prevKey = process.env.STT_API_KEY;
+  process.env.STT_PROVIDER = '';
+  process.env.STT_API_KEY = '';
+  try {
+    const validForm = new FormData();
+    validForm.append(
+      'audio',
+      new Blob([new Uint8Array([82, 73, 70, 70])], { type: 'audio/wav' }),
+      'sample.wav'
+    );
+    validForm.append('language', 'kn-IN');
+    const unconfRes = await fetch(`${baseUrl}/api/stt/transcribe`, {
+      method: 'POST',
+      body: validForm,
+    });
+    const unconfBody = await unconfRes.json();
+    assert.equal(unconfRes.status, 503);
+    assert.equal(unconfBody.error.code, 'STT_NOT_CONFIGURED');
+  } finally {
+    if (prevProvider === undefined) delete process.env.STT_PROVIDER;
+    else process.env.STT_PROVIDER = prevProvider;
+    if (prevKey === undefined) delete process.env.STT_API_KEY;
+    else process.env.STT_API_KEY = prevKey;
+  }
+});
+
+test('POST /api/stt/transcribe forwards audio to configured provider and normalizes language', async () => {
+  assert.equal(normalizeSttLanguage('kn-IN'), 'kn');
+  assert.equal(normalizeSttLanguage('hi-IN'), 'hi');
+  assert.equal(normalizeSttLanguage('auto'), '');
+
+  const prevProvider = process.env.STT_PROVIDER;
+  const prevKey = process.env.STT_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  process.env.STT_PROVIDER = 'groq';
+  process.env.STT_API_KEY = 'test-groq-key';
+
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    if (target.startsWith('https://api.groq.com/')) {
+      assert.equal(init.headers.Authorization, 'Bearer test-groq-key');
+      return new Response(JSON.stringify({ text: 'ನಮಸ್ಕಾರ ವಾಯ್ಸ್‌ಬ್ರಿಡ್ಜ್' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return originalFetch(url, init);
+  };
+
+  try {
+    const form = new FormData();
+    form.append(
+      'audio',
+      new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/webm' }),
+      'speech.webm'
+    );
+    form.append('language', 'kn-IN');
+
+    const res = await originalFetch(`${baseUrl}/api/stt/transcribe`, {
+      method: 'POST',
+      body: form,
+    });
+    const body = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(body.success, true);
+    assert.equal(body.data.text, 'ನಮಸ್ಕಾರ ವಾಯ್ಸ್‌ಬ್ರಿಡ್ಜ್');
+    assert.equal(body.data.language, 'kn');
+    assert.equal(body.data.provider, 'groq');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevProvider === undefined) delete process.env.STT_PROVIDER;
+    else process.env.STT_PROVIDER = prevProvider;
+    if (prevKey === undefined) delete process.env.STT_API_KEY;
+    else process.env.STT_API_KEY = prevKey;
   }
 });

@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   SpeechRecognitionErrorEvent,
@@ -13,23 +12,41 @@ interface UseSpeechRecognitionOptions {
 }
 
 const DEFAULT_LEVELS = Array.from({ length: 16 }, () => 0.12);
-const RESTART_DELAY = 300;
+const RESTART_DELAY_MS = 250;
+const MAX_CONSECUTIVE_NO_SPEECH = 5;
 
 function mapRecognitionError(errorCode: string): string {
   switch (errorCode) {
     case 'not-allowed':
     case 'service-not-allowed':
-      return 'Microphone access was denied. Please enable microphone permissions in your browser site settings and click Start again.';
+      return 'Microphone access was denied or blocked by browser settings. Allow microphone permissions for this site or use Cloud Mic Recording.';
     case 'audio-capture':
-      return 'No working microphone was found. Please check that your microphone is connected and not in use by another app.';
+      return 'No working microphone was found. Check that your microphone is connected and not locked by another app.';
     case 'no-speech':
-      return 'No speech was detected. Please speak clearly near your microphone.';
+      return 'No speech was detected. Speak closer to your microphone or click Start again.';
     case 'network':
-      return 'Your browser speech service reported a network issue. Check your connection and try again.';
+      return 'Your browser speech service reported a network issue (Google Web Speech endpoint unreachable). You can retry or switch to Cloud Mic Recording below.';
     case 'language-not-supported':
-      return 'The selected language is not supported by your browser speech engine. Try English (US) or English (India).';
+      return 'This language is not supported by your browser speech engine. Switch to Cloud Mic Recording or try English.';
     default:
-      return `Speech recognition stopped (${errorCode}). Please try again.`;
+      return `Speech recognition stopped (${errorCode}). Please try again or switch to Cloud Mic Recording.`;
+  }
+}
+
+function detachAndAbort(instance: SpeechRecognitionInstance | null) {
+  if (!instance) return;
+  instance.onstart = null;
+  instance.onspeechstart = null;
+  instance.onspeechend = null;
+  instance.onsoundstart = null;
+  instance.onsoundend = null;
+  instance.onresult = null;
+  instance.onerror = null;
+  instance.onend = null;
+  try {
+    instance.abort();
+  } catch {
+    // Ignore cleanup errors on already-ended instances.
   }
 }
 
@@ -44,23 +61,30 @@ export function useSpeechRecognition({
       : undefined;
 
   const isSupported = Boolean(SpeechRecognitionCtor);
+  const isAndroid =
+    typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 
   const [isListening, setIsListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [shouldSuggestFallback, setShouldSuggestFallback] = useState(false);
   const [audioLevels, setAudioLevels] = useState<number[]>(DEFAULT_LEVELS);
   const [durationSeconds, setDurationSeconds] = useState(0);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const instanceIdRef = useRef(0);
   const shouldKeepListeningRef = useRef(false);
   const fatalErrorRef = useRef(false);
-  const lastActivityRef = useRef<number>(0);
+  const lastActivityRef = useRef(0);
+  const speechActiveRef = useRef(false);
+  const noSpeechCountRef = useRef(0);
   const restartTimeoutRef = useRef<number | null>(null);
-
-  // Audio visualizer refs
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
   const animFrameRef = useRef<number | null>(null);
+
+  // Deduplication & interim-flush refs (prevents Android duplicate/lost text)
+  const highestFinalIndexRef = useRef(-1);
+  const latestInterimRef = useRef('');
+  const lastCommittedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
   const onFinalRef = useRef(onFinalTranscript);
   onFinalRef.current = onFinalTranscript;
@@ -71,89 +95,80 @@ export function useSpeechRecognition({
   const languageRef = useRef(language);
   languageRef.current = language;
 
-  const stopAudioVisualizer = useCallback(() => {
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimeoutRef.current !== null) {
+      window.clearTimeout(restartTimeoutRef.current);
+      restartTimeoutRef.current = null;
+    }
+  }, []);
+
+  const commitFinalChunk = useCallback((rawChunk: string) => {
+    const cleaned = rawChunk.trim();
+    if (!cleaned) return;
+
+    const now = Date.now();
+    const prev = lastCommittedRef.current;
+    // Guard against Android Chrome emitting the identical final phrase twice in rapid succession
+    if (
+      prev.text === cleaned &&
+      now - prev.at < 1500
+    ) {
+      return;
+    }
+
+    lastCommittedRef.current = { text: cleaned, at: now };
+    onFinalRef.current(cleaned);
+  }, []);
+
+  const stopWaveformAnimation = useCallback(() => {
+    speechActiveRef.current = false;
     if (animFrameRef.current !== null) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
     }
-
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
-    }
-
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(() => {});
-      audioContextRef.current = null;
-    }
-
     setAudioLevels(DEFAULT_LEVELS);
   }, []);
 
-  const startAudioVisualizer = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      return;
-    }
+  /**
+   * Drive the waveform visualizer from SpeechRecognition lifecycle & result activity
+   * instead of opening a second getUserMedia({ audio: true }) stream, which steals
+   * exclusive microphone hardware access from SpeechRecognition on Android Chrome.
+   */
+  const startWaveformAnimation = useCallback(() => {
+    if (animFrameRef.current !== null) return;
+    let lastDraw = 0;
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-      });
-
+    const tick = (now: number) => {
       if (!shouldKeepListeningRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
+        animFrameRef.current = null;
+        setAudioLevels(DEFAULT_LEVELS);
         return;
       }
 
-      mediaStreamRef.current = stream;
-
-      const AudioCtx =
-        window.AudioContext ||
-        (
-          window as unknown as {
-            webkitAudioContext?: typeof AudioContext;
-          }
-        ).webkitAudioContext;
-
-      if (!AudioCtx) return;
-
-      const ctx = new AudioCtx();
-      audioContextRef.current = ctx;
-
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-
-      analyser.fftSize = 64;
-      analyser.smoothingTimeConstant = 0.78;
-
-      source.connect(analyser);
-
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-      const tick = () => {
-        if (!shouldKeepListeningRef.current) return;
-
-        analyser.getByteFrequencyData(dataArray);
+      if (now - lastDraw >= 75) {
+        lastDraw = now;
+        const msSinceActivity = Date.now() - lastActivityRef.current;
+        const active = speechActiveRef.current || msSinceActivity < 650;
+        const t = now * 0.008;
 
         const bars = Array.from({ length: 16 }, (_, idx) => {
-          const bin = dataArray[idx % dataArray.length] ?? 0;
-          const activityBoost =
-            Date.now() - lastActivityRef.current < 400 ? 0.15 : 0;
-
-          return Math.min(
-            1,
-            Math.max(0.12, bin / 220 + activityBoost)
-          );
+          if (!active) {
+            return 0.16 + 0.05 * Math.abs(Math.sin(t * 0.45 + idx * 0.5));
+          }
+          const wave =
+            0.45 +
+            0.35 * Math.abs(Math.sin(t + idx * 0.55)) +
+            0.15 * Math.abs(Math.cos(t * 1.4 + idx));
+          return Math.min(0.95, Math.max(0.22, wave));
         });
 
         setAudioLevels(bars);
-        animFrameRef.current = requestAnimationFrame(tick);
-      };
+      }
 
       animFrameRef.current = requestAnimationFrame(tick);
-    } catch {
-      // Speech recognition can continue without the visualizer.
-    }
+    };
+
+    animFrameRef.current = requestAnimationFrame(tick);
   }, []);
 
   useEffect(() => {
@@ -166,34 +181,251 @@ export function useSpeechRecognition({
     return () => window.clearInterval(timer);
   }, [isListening]);
 
-  const stopListening = useCallback(() => {
-    shouldKeepListeningRef.current = false;
+  const createAndStart = useCallback(() => {
+    if (!SpeechRecognitionCtor) return;
+    if (!shouldKeepListeningRef.current || fatalErrorRef.current) return;
 
-    if (restartTimeoutRef.current !== null) {
-      window.clearTimeout(restartTimeoutRef.current);
-      restartTimeoutRef.current = null;
+    // Cleanly dispose any previous instance before starting a new one
+    if (recognitionRef.current) {
+      detachAndAbort(recognitionRef.current);
+      recognitionRef.current = null;
     }
 
+    const myInstanceId = ++instanceIdRef.current;
+    highestFinalIndexRef.current = -1;
+    latestInterimRef.current = '';
+
+    const recognition = new SpeechRecognitionCtor();
+    // Android Chrome continuous=true frequently stalls or drops results; single-utterance
+    // mode with controlled auto-restart matches Chrome's own Android Web Speech demo.
+    recognition.continuous = !isAndroid;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    recognition.lang = languageRef.current;
+
+    recognitionRef.current = recognition;
+
+    recognition.onstart = () => {
+      if (myInstanceId !== instanceIdRef.current) return;
+      setIsListening(true);
+      startWaveformAnimation();
+    };
+
+    recognition.onsoundstart = () => {
+      if (myInstanceId !== instanceIdRef.current) return;
+      speechActiveRef.current = true;
+      lastActivityRef.current = Date.now();
+    };
+
+    recognition.onspeechstart = () => {
+      if (myInstanceId !== instanceIdRef.current) return;
+      speechActiveRef.current = true;
+      lastActivityRef.current = Date.now();
+    };
+
+    recognition.onspeechend = () => {
+      if (myInstanceId !== instanceIdRef.current) return;
+      speechActiveRef.current = false;
+      lastActivityRef.current = Date.now();
+    };
+
+    recognition.onsoundend = () => {
+      if (myInstanceId !== instanceIdRef.current) return;
+      speechActiveRef.current = false;
+    };
+
+    recognition.onresult = (event: SpeechRecognitionEvent) => {
+      if (myInstanceId !== instanceIdRef.current) return;
+
+      lastActivityRef.current = Date.now();
+      speechActiveRef.current = true;
+      noSpeechCountRef.current = 0;
+
+      setErrorMessage((prev) =>
+        prev && prev.startsWith('No speech was detected') ? null : prev
+      );
+
+      let finalText = '';
+      let interimText = '';
+      const startIndex = Math.max(0, event.resultIndex || 0);
+
+      for (let i = startIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        const transcriptPiece = result?.[0]?.transcript ?? '';
+        if (!transcriptPiece) continue;
+
+        if (result.isFinal) {
+          if (i <= highestFinalIndexRef.current) {
+            continue;
+          }
+          highestFinalIndexRef.current = i;
+          finalText += (finalText ? ' ' : '') + transcriptPiece;
+        } else {
+          interimText += transcriptPiece;
+        }
+      }
+
+      if (finalText.trim()) {
+        latestInterimRef.current = '';
+        commitFinalChunk(finalText);
+      } else {
+        latestInterimRef.current = interimText;
+      }
+
+      setInterimTranscript(interimText);
+    };
+
+    recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+      if (myInstanceId !== instanceIdRef.current) return;
+
+      if (event.error === 'aborted' && !shouldKeepListeningRef.current) {
+        return;
+      }
+
+      if (event.error === 'no-speech') {
+        noSpeechCountRef.current += 1;
+        if (noSpeechCountRef.current >= MAX_CONSECUTIVE_NO_SPEECH) {
+          const msg = mapRecognitionError('no-speech');
+          fatalErrorRef.current = true;
+          shouldKeepListeningRef.current = false;
+          clearRestartTimer();
+          setErrorMessage(msg);
+          setIsListening(false);
+          stopWaveformAnimation();
+        }
+        return;
+      }
+
+      const friendly = mapRecognitionError(event.error);
+      setErrorMessage(friendly);
+
+      if (
+        event.error === 'network' ||
+        event.error === 'service-not-allowed' ||
+        event.error === 'language-not-supported'
+      ) {
+        setShouldSuggestFallback(true);
+      }
+
+      if (
+        event.error === 'not-allowed' ||
+        event.error === 'service-not-allowed' ||
+        event.error === 'audio-capture' ||
+        event.error === 'language-not-supported' ||
+        event.error === 'network'
+      ) {
+        fatalErrorRef.current = true;
+        shouldKeepListeningRef.current = false;
+        clearRestartTimer();
+        detachAndAbort(recognition);
+        recognitionRef.current = null;
+        setIsListening(false);
+        stopWaveformAnimation();
+        onErrorToastRef.current?.(friendly);
+      }
+    };
+
+    recognition.onend = () => {
+      if (myInstanceId !== instanceIdRef.current) return;
+
+      speechActiveRef.current = false;
+      recognitionRef.current = null;
+
+      // Flush any trailing unfinalized interim transcript (common on Android Chrome)
+      if (latestInterimRef.current.trim()) {
+        const uncommitted = latestInterimRef.current;
+        latestInterimRef.current = '';
+        commitFinalChunk(uncommitted);
+      }
+      setInterimTranscript('');
+
+      if (shouldKeepListeningRef.current && !fatalErrorRef.current) {
+        clearRestartTimer();
+        restartTimeoutRef.current = window.setTimeout(() => {
+          restartTimeoutRef.current = null;
+          if (shouldKeepListeningRef.current && !fatalErrorRef.current) {
+            createAndStart();
+          }
+        }, RESTART_DELAY_MS);
+        return;
+      }
+
+      shouldKeepListeningRef.current = false;
+      setIsListening(false);
+      stopWaveformAnimation();
+    };
+
+    try {
+      recognition.start();
+    } catch (err) {
+      if (myInstanceId !== instanceIdRef.current) return;
+      detachAndAbort(recognition);
+      recognitionRef.current = null;
+      shouldKeepListeningRef.current = false;
+      clearRestartTimer();
+      setIsListening(false);
+      stopWaveformAnimation();
+
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to start microphone speech recognition.';
+      setErrorMessage(msg);
+      onErrorToastRef.current?.(msg);
+    }
+  }, [
+    SpeechRecognitionCtor,
+    clearRestartTimer,
+    commitFinalChunk,
+    isAndroid,
+    startWaveformAnimation,
+    stopWaveformAnimation,
+  ]);
+
+  const stopListening = useCallback(() => {
+    shouldKeepListeningRef.current = false;
+    clearRestartTimer();
+    instanceIdRef.current += 1;
+
+    // Commit any trailing interim phrase on intentional stop so words aren't lost
+    if (latestInterimRef.current.trim()) {
+      const uncommitted = latestInterimRef.current;
+      latestInterimRef.current = '';
+      commitFinalChunk(uncommitted);
+    }
     setInterimTranscript('');
 
     if (recognitionRef.current) {
+      const active = recognitionRef.current;
+      recognitionRef.current = null;
+      active.onend = null;
+      active.onerror = null;
+      active.onresult = null;
       try {
-        recognitionRef.current.stop();
+        active.stop();
       } catch {
-        // Recognition may already be stopped.
+        detachAndAbort(active);
       }
     }
 
-    stopAudioVisualizer();
+    stopWaveformAnimation();
     setIsListening(false);
-  }, [stopAudioVisualizer]);
+  }, [clearRestartTimer, commitFinalChunk, stopWaveformAnimation]);
 
   const startListening = useCallback(() => {
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      const msg =
+        'Microphone speech recognition requires a secure HTTPS connection (or localhost).';
+      setErrorMessage(msg);
+      onErrorToastRef.current?.(msg);
+      return;
+    }
+
     if (!SpeechRecognitionCtor) {
       const msg =
-        'Speech recognition is not supported in this browser. Please use Google Chrome, Microsoft Edge, or Safari.';
-
+        'Browser speech recognition is not supported here. Use Google Chrome, Microsoft Edge, or switch to Cloud Mic Recording.';
       setErrorMessage(msg);
+      setShouldSuggestFallback(true);
       onErrorToastRef.current?.(msg);
       return;
     }
@@ -202,218 +434,62 @@ export function useSpeechRecognition({
       return;
     }
 
+    clearRestartTimer();
     setErrorMessage(null);
+    setShouldSuggestFallback(false);
     setInterimTranscript('');
     fatalErrorRef.current = false;
+    noSpeechCountRef.current = 0;
     shouldKeepListeningRef.current = true;
     setDurationSeconds(0);
 
-    const createAndStart = () => {
-      if (!shouldKeepListeningRef.current || fatalErrorRef.current) {
-        return;
-      }
-
-      const recognition = new SpeechRecognitionCtor();
-
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
-      recognition.lang = languageRef.current;
-
-      recognitionRef.current = recognition;
-
-      recognition.onstart = () => {
-        setIsListening(true);
-
-        if (!mediaStreamRef.current) {
-          void startAudioVisualizer();
-        }
-      };
-
-      recognition.onspeechstart = () => {
-        lastActivityRef.current = Date.now();
-      };
-
-      recognition.onspeechend = () => {
-        lastActivityRef.current = Date.now();
-      };
-
-      recognition.onsoundstart = () => {
-        lastActivityRef.current = Date.now();
-      };
-
-      recognition.onresult = (event: SpeechRecognitionEvent) => {
-        lastActivityRef.current = Date.now();
-
-        setErrorMessage((prev) =>
-          prev && prev.startsWith('No speech was detected')
-            ? null
-            : prev
-        );
-
-        let finalText = '';
-        let interimText = '';
-
-        for (
-          let i = event.resultIndex;
-          i < event.results.length;
-          i += 1
-        ) {
-          const result = event.results[i];
-          const transcriptPiece = result[0]?.transcript ?? '';
-
-          if (result.isFinal) {
-            finalText += transcriptPiece;
-          } else {
-            interimText += transcriptPiece;
-          }
-        }
-
-        if (finalText.trim()) {
-          onFinalRef.current(finalText);
-        }
-
-        setInterimTranscript(interimText);
-      };
-
-      recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
-        if (
-          event.error === 'aborted' &&
-          !shouldKeepListeningRef.current
-        ) {
-          return;
-        }
-
-        const friendly = mapRecognitionError(event.error);
-        setErrorMessage(friendly);
-
-        if (
-          event.error === 'not-allowed' ||
-          event.error === 'service-not-allowed' ||
-          event.error === 'audio-capture' ||
-          event.error === 'language-not-supported' ||
-          event.error === 'network'
-        ) {
-          fatalErrorRef.current = true;
-          shouldKeepListeningRef.current = false;
-
-          if (restartTimeoutRef.current !== null) {
-            window.clearTimeout(restartTimeoutRef.current);
-            restartTimeoutRef.current = null;
-          }
-
-          setIsListening(false);
-          stopAudioVisualizer();
-          onErrorToastRef.current?.(friendly);
-        }
-      };
-
-      recognition.onend = () => {
-        if (recognitionRef.current !== recognition) {
-          return;
-        }
-
-        setInterimTranscript('');
-
-        if (
-          shouldKeepListeningRef.current &&
-          !fatalErrorRef.current
-        ) {
-          if (restartTimeoutRef.current !== null) {
-            window.clearTimeout(restartTimeoutRef.current);
-          }
-
-          restartTimeoutRef.current = window.setTimeout(() => {
-            restartTimeoutRef.current = null;
-
-            if (
-              shouldKeepListeningRef.current &&
-              !fatalErrorRef.current
-            ) {
-              createAndStart();
-            }
-          }, RESTART_DELAY);
-
-          return;
-        }
-
-        recognitionRef.current = null;
-        shouldKeepListeningRef.current = false;
-
-        setIsListening(false);
-        stopAudioVisualizer();
-      };
-
-      try {
-        recognition.start();
-      } catch (err) {
-        recognitionRef.current = null;
-        shouldKeepListeningRef.current = false;
-
-        setIsListening(false);
-        stopAudioVisualizer();
-
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Failed to start microphone speech recognition.';
-
-        setErrorMessage(msg);
-        onErrorToastRef.current?.(msg);
-      }
-    };
-
     createAndStart();
-  }, [
-    SpeechRecognitionCtor,
-    startAudioVisualizer,
-    stopAudioVisualizer,
-  ]);
+  }, [SpeechRecognitionCtor, clearRestartTimer, createAndStart]);
 
-  // Restart recognition when the selected speech language changes.
+  // Restart recognition cleanly when the selected spoken language changes mid-session
   useEffect(() => {
-    if (isListening && recognitionRef.current) {
+    if (!shouldKeepListeningRef.current || fatalErrorRef.current) return;
+
+    if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
       } catch {
-        // The onend handler manages the restart.
+        clearRestartTimer();
+        createAndStart();
       }
+    } else if (restartTimeoutRef.current !== null) {
+      clearRestartTimer();
+      createAndStart();
     }
-  }, [language, isListening]);
+  }, [language, clearRestartTimer, createAndStart]);
 
-  // Cleanup when the component unmounts.
+  // Cleanup when unmounting
   useEffect(() => {
     return () => {
       shouldKeepListeningRef.current = false;
-
-      if (restartTimeoutRef.current !== null) {
-        window.clearTimeout(restartTimeoutRef.current);
-        restartTimeoutRef.current = null;
-      }
-
+      instanceIdRef.current += 1;
+      clearRestartTimer();
       if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {
-          // Ignore cleanup errors.
-        }
-
+        detachAndAbort(recognitionRef.current);
         recognitionRef.current = null;
       }
-
-      stopAudioVisualizer();
+      stopWaveformAnimation();
     };
-  }, [stopAudioVisualizer]);
+  }, [clearRestartTimer, stopWaveformAnimation]);
 
   return {
     isSupported,
     isListening,
     interimTranscript,
     errorMessage,
+    shouldSuggestFallback,
     audioLevels,
     durationSeconds,
     startListening,
     stopListening,
-    clearError: () => setErrorMessage(null),
+    clearError: () => {
+      setErrorMessage(null);
+      setShouldSuggestFallback(false);
+    },
   };
 }

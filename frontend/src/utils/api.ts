@@ -1,6 +1,7 @@
 import type {
   CreateTranscriptPayload,
   HealthResponse,
+  SttTranscriptionResult,
   TranscriptRecord,
   TranslationResult,
   UpdateTranscriptPayload,
@@ -191,6 +192,40 @@ export async function translateText(payload: TranslateTextPayload): Promise<Tran
     if (error instanceof ApiClientError) throw error;
     throw new ApiClientError(
       'Translation service is unreachable. Make sure the VoiceBridge backend server is running.',
+      0,
+      'NETWORK_ERROR'
+    );
+  }
+}
+
+export interface TranscribeAudioPayload {
+  file: File;
+  language?: string;
+}
+
+export async function transcribeAudioFile(
+  payload: TranscribeAudioPayload
+): Promise<SttTranscriptionResult> {
+  const formData = new FormData();
+  formData.append('audio', payload.file);
+  if (payload.language?.trim()) {
+    formData.append('language', payload.language.trim());
+  }
+
+  try {
+    const res = await fetch(buildUrl('/api/stt/transcribe'), {
+      method: 'POST',
+      body: formData,
+    });
+    const parsed = await parseApiResponse<{
+      success: boolean;
+      data: SttTranscriptionResult;
+    }>(res);
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof ApiClientError) throw error;
+    throw new ApiClientError(
+      'Audio transcription service is unreachable. Make sure the VoiceBridge backend server is running.',
       0,
       'NETWORK_ERROR'
     );

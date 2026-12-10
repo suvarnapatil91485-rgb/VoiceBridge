@@ -11,12 +11,14 @@ import {
   getTranslateCode,
   isSameBaseLanguage,
 } from './constants/languages';
+import { useCloudAudioRecorder } from './hooks/useCloudAudioRecorder';
 import { useSpeechRecognition } from './hooks/useSpeechRecognition';
 import { useSpeechSynthesis } from './hooks/useSpeechSynthesis';
 import type {
   FontSizeLevel,
   HealthResponse,
   NavTab,
+  SttEngineMode,
   ThemeMode,
   ToastMessage,
   TranscriptRecord,
@@ -28,6 +30,7 @@ import {
   createTranscript,
   deleteTranscript,
   fetchTranscripts,
+  transcribeAudioFile,
   translateText,
   updateTranscript,
 } from './utils/api';
@@ -142,6 +145,82 @@ export function App() {
     onErrorToast: (msg) => notify('error', 'Speech Recognition', msg),
   });
 
+  const cloudStt = useCloudAudioRecorder({
+    language: sttLanguage,
+    onFinalTranscript: handleFinalSpeech,
+    onErrorToast: (msg) => notify('error', 'Cloud Speech Recognition', msg),
+    onSuccessToast: (title, description) => notify('success', title, description),
+  });
+
+  const [sttMode, setSttMode] = useState<SttEngineMode>(() =>
+    stt.isSupported ? 'browser' : 'cloud'
+  );
+  const [isUploadingAudio, setIsUploadingAudio] = useState(false);
+  const [audioUploadError, setAudioUploadError] = useState<string | null>(null);
+
+  const handleChangeSttMode = useCallback(
+    (nextMode: SttEngineMode) => {
+      if (nextMode === sttMode) return;
+      if (stt.isListening) {
+        stt.stopListening();
+      }
+      if (cloudStt.isRecording) {
+        cloudStt.cancelRecording();
+      }
+      setSttMode(nextMode);
+    },
+    [cloudStt, stt, sttMode]
+  );
+
+  const handleTranscribeUploadedAudio = useCallback(
+    async (
+      file: File,
+      audioLanguage: string,
+      insertMode: 'append' | 'replace'
+    ): Promise<boolean> => {
+      setIsUploadingAudio(true);
+      setAudioUploadError(null);
+      try {
+        const result = await transcribeAudioFile({
+          file,
+          language: audioLanguage,
+        });
+
+        const cleaned = result.text.trim();
+        if (!cleaned) {
+          const msg = 'No recognizable speech was detected in this audio file.';
+          setAudioUploadError(msg);
+          notify('warning', 'Empty Transcription', msg);
+          return false;
+        }
+
+        if (insertMode === 'replace') {
+          setSttTranscript(cleaned);
+        } else {
+          handleFinalSpeech(cleaned);
+        }
+
+        notify(
+          'success',
+          'Audio file transcribed',
+          `${result.fileName} (${result.provider})`
+        );
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof ApiClientError
+            ? err.message
+            : 'Failed to transcribe the uploaded audio file.';
+        setAudioUploadError(msg);
+        notify('error', 'Audio Transcription Failed', msg);
+        return false;
+      } finally {
+        setIsUploadingAudio(false);
+      }
+    },
+    [handleFinalSpeech, notify]
+  );
+
   const tts = useSpeechSynthesis();
 
   const runTranslation = useCallback(
@@ -223,6 +302,17 @@ export function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.altKey && event.key.toLowerCase() === 'm') {
         event.preventDefault();
+        if (sttMode === 'cloud') {
+          if (cloudStt.isRecording) {
+            cloudStt.stopAndTranscribe();
+            notify('info', 'Recording stopped — transcribing audio');
+          } else {
+            setActiveTab('stt');
+            void cloudStt.startRecording();
+          }
+          return;
+        }
+
         if (stt.isListening) {
           stt.stopListening();
           notify('info', 'Microphone stopped');
@@ -234,7 +324,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [notify, stt]);
+  }, [cloudStt, notify, stt, sttMode]);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -423,7 +513,7 @@ export function App() {
         onSelectTab={setActiveTab}
         health={health}
         healthError={healthError}
-        isListening={stt.isListening}
+        isListening={stt.isListening || cloudStt.isRecording}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -506,15 +596,37 @@ export function App() {
                 setTranslationProvider(null);
                 notify('info', 'Transcript cleared');
               }}
-              isSupported={stt.isSupported}
-              isListening={stt.isListening}
-              interimTranscript={stt.interimTranscript}
-              errorMessage={stt.errorMessage}
-              audioLevels={stt.audioLevels}
-              durationSeconds={stt.durationSeconds}
-              onStartListening={stt.startListening}
-              onStopListening={stt.stopListening}
-              onClearError={stt.clearError}
+              sttMode={sttMode}
+              onChangeSttMode={handleChangeSttMode}
+              sttBackendStatus={health?.stt}
+              isSupported={sttMode === 'browser' ? stt.isSupported : cloudStt.isSupported}
+              isListening={sttMode === 'browser' ? stt.isListening : cloudStt.isRecording}
+              isTranscribingAudio={sttMode === 'cloud' && cloudStt.isTranscribing}
+              interimTranscript={sttMode === 'browser' ? stt.interimTranscript : ''}
+              errorMessage={sttMode === 'browser' ? stt.errorMessage : cloudStt.errorMessage}
+              shouldSuggestFallback={sttMode === 'browser' && stt.shouldSuggestFallback}
+              audioLevels={sttMode === 'browser' ? stt.audioLevels : cloudStt.audioLevels}
+              durationSeconds={
+                sttMode === 'browser' ? stt.durationSeconds : cloudStt.durationSeconds
+              }
+              onStartListening={
+                sttMode === 'browser'
+                  ? stt.startListening
+                  : () => void cloudStt.startRecording()
+              }
+              onStopListening={
+                sttMode === 'browser' ? stt.stopListening : cloudStt.stopAndTranscribe
+              }
+              onCancelCloudRecording={
+                sttMode === 'cloud' ? cloudStt.cancelRecording : undefined
+              }
+              onClearError={
+                sttMode === 'browser' ? stt.clearError : cloudStt.clearError
+              }
+              onTranscribeAudioFile={handleTranscribeUploadedAudio}
+              isUploadingAudio={isUploadingAudio}
+              audioUploadError={audioUploadError}
+              onClearAudioUploadError={() => setAudioUploadError(null)}
               onSendToTts={handleOpenInTts}
               onSaveToBackend={(title, duration) =>
                 handleSaveTranscript(sttTranscript, sttLanguage, title, 'speech-to-text', duration, {
