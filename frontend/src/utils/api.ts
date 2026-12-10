@@ -6,7 +6,7 @@ import type {
   UpdateTranscriptPayload,
 } from '../types/voicebridge';
 
-const RAW_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '';
+const RAW_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'https://voicebridge-backend-2h00.onrender.com';
 const API_BASE = RAW_BASE.replace(/\/+$/, '');
 
 function buildUrl(path: string): string {
